@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { localDate, writeDigest } from "./digest.js";
 import { trackDreamChanges } from "./dream-changes.js";
 import { withDreamLock } from "./dream-lock.js";
@@ -10,10 +10,10 @@ import { resolveMemoryRoot, userHome } from "./root.js";
 import { syncIndexes, writeAtomic } from "./sync.js";
 import { collectTranscripts, dreamFollowupEnding } from "./transcripts.js";
 
-export const defaultDreamModel = "sub2api/gpt-6.2-sol";
-export const dreamCommandDescription = "Dream — curate shared memory from pi, DeepSeek Harness, and Claude Code transcripts";
-export const dreamCommandUsage = "Usage: /dream [--dry-run] [--since YYYY-MM-DD] [--model <id>]";
-export const dreamCliUsage = "Usage: dream [--since <YYYY-MM-DD>] [--dry-run] [--model <id>] [--root <dir>]";
+export const defaultDreamModel = "google-ai-ultra/gemini-4-carbon";
+export const dreamCommandDescription = "Dream — curate shared memory from pi, DeepSeek Harness, Claude Code, and Antigravity transcripts";
+export const dreamCommandUsage = "Usage: /dream [--dry-run] [--since YYYY-MM-DD] [--model <id>] [--resume <dir>]";
+export const dreamCliUsage = "Usage: dream [--since <YYYY-MM-DD>] [--dry-run] [--model <id>] [--resume <dir>] [--root <dir>]";
 
 export function parseSince(since) {
   if (since === undefined) return undefined;
@@ -26,7 +26,7 @@ export function parseSince(since) {
 
 export function parseDreamArgs(args, { allowRoot = true, usage = dreamCliUsage } = {}) {
   const options = { dryRun: false };
-  const allowedStrings = new Set(["since", "model", ...(allowRoot ? ["root"] : [])]);
+  const allowedStrings = new Set(["since", "model", "resume", ...(allowRoot ? ["root"] : [])]);
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -93,6 +93,7 @@ export function parseDreamCommandInput(rawInput = "") {
     if (parsed.dryRun) args.push("--dry-run");
     if (parsed.since) args.push("--since", parsed.since);
     if (parsed.model) args.push("--model", parsed.model);
+    if (parsed.resume) args.push("--resume", parsed.resume);
     return { ok: true, args, options: parsed };
   } catch (error) {
     return {
@@ -110,14 +111,14 @@ export function buildDreamFollowup({ script, root, args = [] }) {
   return `Run \`${argv.join(" ")}\` with bash and report its output clearly. ${dreamFollowupEnding}`;
 }
 
-function runPi({ root, model, prompt }) {
+function runPi({ root, model, prompt, chunkFile }) {
   const result = spawnSync(
     "pi",
     [
       "-p", "--model", model, "--thinking", "high",
       "--no-session", "--no-context-files", "--no-extensions", "--no-mcp",
       "--no-skills", "--no-prompt-templates", "--tools", "read,edit,write,bash",
-      "--", prompt,
+      "--", ...(chunkFile ? [`@${chunkFile}`] : []), prompt,
     ],
     { cwd: root, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" },
   );
@@ -128,17 +129,26 @@ function runPi({ root, model, prompt }) {
   return result.stdout ?? "";
 }
 
+function resolveResumeDir(resume, home) {
+  if (resume === undefined) return undefined;
+  const expanded = resume === "~" ? home : /^~[/\\]/.test(resume) ? join(home, resume.slice(2)) : resume;
+  const dir = resolve(expanded);
+  if (!existsSync(dir)) throw new Error(`Resume directory not found: ${dir}`);
+  return dir;
+}
+
 function saveCursor(path, cursor) {
   writeAtomic(path, `${JSON.stringify(cursor, null, 2)}\n`, 0o600);
 }
 
 export function dream(
-  { root, since, dryRun = false, model = defaultDreamModel },
+  { root, since, dryRun = false, model = defaultDreamModel, resume },
   runner = runPi,
   home = userHome(),
   { stdout = process.stdout, stderr = process.stderr } = {},
 ) {
   const start = parseSince(since);
+  const resumeDir = resolveResumeDir(resume, home);
   const directory = join(root, ".dream");
   mkdirSync(directory, { recursive: true, mode: 0o700 });
 
@@ -150,7 +160,7 @@ export function dream(
     const { sessions, cursor, totals } = collectTranscripts(home, previous, start);
     const digest = writeDigest(root, directory, sessions, home);
 
-    stdout.write(`Sessions: pi ${totals.pi}, DeepSeek Harness ${totals["DeepSeek Harness"]}, Claude Code ${totals["Claude Code"]}\n`);
+    stdout.write(`Sessions: pi ${totals.pi}, DeepSeek Harness ${totals["DeepSeek Harness"]}, Claude Code ${totals["Claude Code"]}, Antigravity ${totals.Antigravity}\n`);
     const count = digest.chunks.length;
     stdout.write(`Size: ${digest.characters} characters, ${count} ${count === 1 ? "chunk" : "chunks"}\n`);
     stdout.write(`Digest: ${digest.path}\n`);
@@ -173,20 +183,41 @@ export function dream(
       const contract = renderContract(root);
       const today = localDate(new Date());
       const reports = [];
+      let canReuse = resumeDir !== undefined;
+      let reused = 0;
 
       try {
         syncIndexes(root, { quiet: true });
         for (const [i, chunk] of digest.chunks.entries()) {
+          const chunkName = basename(chunk.file);
+          const reportFile = chunkName.replace(/^chunk-/, "report-");
+          if (canReuse) {
+            const prevChunk = join(resumeDir, chunkName);
+            const prevReport = join(resumeDir, reportFile);
+            if (
+              existsSync(prevChunk) &&
+              existsSync(prevReport) &&
+              readFileSync(prevChunk).equals(readFileSync(chunk.file))
+            ) {
+              const savedReport = readFileSync(prevReport, "utf8").trim();
+              if (savedReport) {
+                writeFileSync(join(digest.path, reportFile), `${savedReport}\n`, { mode: 0o600 });
+                reports.push(savedReport);
+                reused++;
+                continue;
+              }
+            }
+            canReuse = false;
+          }
           const projects = folderEntries(join(root, "projects"))
             .filter((entry) => entry.isDirectory())
             .map(({ name }) => name);
           const prompt = `${guide}\nMemory root: ${root}\nDate: ${today}\nProject folders: ${JSON.stringify(projects)}\n` +
             `Projects in this chunk: ${JSON.stringify(chunk.projects)}\nChunk: ${chunk.file}\n\n${contract}`;
           try {
-            const report = runner({ root, model, prompt }).trim();
+            const report = runner({ root, model, prompt, chunkFile: chunk.file }).trim();
             if (!report) throw new Error("pi returned no report");
-            const file = basename(chunk.file).replace(/^chunk-/, "report-");
-            writeFileSync(join(digest.path, file), `${report}\n`, { mode: 0o600 });
+            writeFileSync(join(digest.path, reportFile), `${report}\n`, { mode: 0o600 });
             reports.push(report);
             syncIndexes(root, { quiet: true });
           } catch (error) {
@@ -200,7 +231,10 @@ export function dream(
       }
       const { counts, backupPath } = changes;
       saveCursor(cursorPath, cursor);
-      stdout.write(`Chunks run: ${reports.length}\n`);
+      if (reused > 0) {
+        stdout.write(`Reused chunks: ${reused}\n`);
+      }
+      stdout.write(`Chunks run: ${reports.length - reused}\n`);
       stdout.write(`Notes: ${counts.added} added, ${counts.changed} changed, ${counts.moved} moved, ${counts.deleted} deleted\n`);
       if (backupPath) {
         stdout.write(`Backups: ${backupPath}\n`);
@@ -223,6 +257,7 @@ export function runDreamCLI(argv = process.argv.slice(2), io = { stdout: process
         since: parsed.since,
         dryRun: parsed.dryRun,
         model: parsed.model ?? defaultDreamModel,
+        resume: parsed.resume,
       },
       undefined,
       undefined,

@@ -165,5 +165,5 @@ test("pi, DSH, and agy adapters produce identical startup memory prompts and aut
     env: { ...process.env, HOME: f.home },
   });
   assert.equal(cliRun.status, 0, cliRun.stderr);
-  assert.ok(cliRun.stdout.includes("Sessions: pi 0, DeepSeek Harness 0, Claude Code 0"));
+  assert.ok(cliRun.stdout.includes("Sessions: pi 0, DeepSeek Harness 0, Claude Code 0, Antigravity 0"));
 });

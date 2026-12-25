@@ -82,8 +82,8 @@ section: 工作方式
 
 在助手会话中运行 `/dream`（支持 `--dry-run`、`--since YYYY-MM-DD`、`--model <id>`；在 `agy` 中可直接说运行 `dream` 技能）：
 
-- 自动扫描 `pi`、DeepSeek Harness 和 Claude Code 的本地会话记录（首次运行仅记录当前游标基线，不调用模型）。
-- 补记遗漏偏好与项目进度，修正、合并或归档旧笔记（需要在 `PATH` 上可调用 `pi`，默认模型 `sub2api/gpt-6.2-sol`）。
+- 自动扫描 `pi`、DeepSeek Harness、Claude Code 和 Antigravity 的本地会话记录（首次运行仅记录当前游标基线，不调用模型）。
+- 补记遗漏偏好与项目进度，修正、合并或归档旧笔记（需要在 `PATH` 上可调用 `pi`，默认模型 `google-ai-ultra/gemini-4-carbon`）。
 - 摘要、报告、游标保存在 `<记忆目录>/.dream/`；被覆盖或删除的原笔记会自动备份在当次 `digest-*/backup/` 下。
 
 ## 从 v1 迁移

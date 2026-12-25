@@ -4,6 +4,9 @@ Release notes for Memora. Native adapter and earlier pi-memory history are retai
 
 ## [Unreleased]
 
+- Scan Antigravity transcripts (`~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`) in `/dream`, resolving project workspaces and filtering subagents via read-only `conversation_summaries.db`.
+- Switch `/dream` default model to `google-ai-ultra/gemini-4-carbon`, preload `@chunk` files in `pi` curator runs, and add `--resume <dir>` to reuse byte-identical completed prefix chunks after an interrupted run.
+
 ## [0.5.0] - 2026-11-24
 
 - Ship Memora v2 as three self-contained host plugins (`packages/pi-memory`, `packages/dsh-memory`, `packages/agy-memory`) sharing one bundled Node core, removing the global `memora` CLI, `AGENTS.md` edits, and Go/Bun runtime requirements.

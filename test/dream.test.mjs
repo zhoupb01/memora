@@ -52,7 +52,7 @@ test("first run records baseline cursor without git; appended record runs curato
 
   appendFileSync(f.path, message("Appended"));
   const second = f.invoke(({ prompt, model }) => {
-    assert.equal(model, "sub2api/gpt-6.2-sol");
+    assert.equal(model, "google-ai-ultra/gemini-4-carbon");
     assert.ok(readChunk(prompt).includes("Appended"));
     assert.ok(!readChunk(prompt).includes("Already there"));
     put(join(f.root, "global", "new.md"), note("New"));
@@ -266,4 +266,37 @@ test("dream lock blocks re-entry on live PID and recovers stale dead PID lock", 
     put(lock, "replacement\n");
   });
   assert.equal(readFileSync(lock, "utf8"), "replacement\n");
+});
+
+test("dream --resume reuses byte-identical completed prefix chunks and runs remaining chunks", (t) => {
+  const f = setup(t);
+  f.invoke(noCall);
+  for (let i = 0; i < 153; i++) appendFileSync(f.path, message(`${i}: ${"x".repeat(2000)}`));
+
+  let failedDigest;
+  let calls = 0;
+  assert.throws(() => f.invoke(({ prompt }) => {
+    if (++calls === 1) {
+      failedDigest = dirname(/^Chunk: (.+)$/m.exec(prompt)[1]);
+      return "Chunk 1 ok";
+    }
+    throw new Error("boom");
+  }), /Dream chunk 2\/2 failed: boom/);
+
+  calls = 0;
+  let resumedDigest;
+  const resumed = f.invoke(({ prompt, chunkFile }) => {
+    calls++;
+    resumedDigest = dirname(chunkFile);
+    assert.ok(chunkFile.endsWith("chunk-000002.md"));
+    assert.match(readChunk(prompt), /152: xxx/);
+    return "Chunk 2 ok";
+  }, { resume: failedDigest });
+
+  assert.equal(calls, 1);
+  assert.ok(resumed.out.includes("Reused chunks: 1"));
+  assert.ok(resumed.out.includes("Chunks run: 1"));
+  assert.equal(readFileSync(join(resumedDigest, "report-000001.md"), "utf8"), "Chunk 1 ok\n");
+  assert.equal(readFileSync(join(resumedDigest, "report-000002.md"), "utf8"), "Chunk 2 ok\n");
+  assert.equal(JSON.parse(readFileSync(f.cursor, "utf8"))[f.path].records, 155);
 });
