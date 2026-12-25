@@ -4,6 +4,8 @@ Release notes for Memora. Native adapter and earlier pi-memory history are retai
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-26
+
 - Scan Antigravity transcripts (`~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`) in `/dream`, resolving project workspaces and filtering subagents via read-only `conversation_summaries.db`.
 - Switch `/dream` default model to `google-ai-ultra/gemini-4-carbon`, preload `@chunk` files in `pi` curator runs, and add `--resume <dir>` to reuse byte-identical completed prefix chunks after an interrupted run.
 
