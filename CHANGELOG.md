@@ -4,6 +4,12 @@ Release notes for Memora. Native adapter and earlier pi-memory history are retai
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-30
+
+- Balance `/dream` curation to prune as actively as it saves: archive finished, dropped, or expired notes instead of leaving tombstones, trim superseded history and completed `NOW.md` items, and audit ripple obsolescence across `global/` and target projects.
+- Add `/dream --prune` (and `--dry-run --prune`) across `pi`, DeepSeek Harness, Antigravity, and `dream-cli.js` to run a store-wide pruning pass across all active project folders even when there are no new transcripts, and pass active note counts plus index/link warnings into `/dream` prompts.
+- Warn in `syncIndexes` when active notes contain broken `[[wikilinks]]` (noting targets moved to `archive/`) or broken internal relative `.md` links while ignoring code spans and fenced blocks.
+
 ## [0.6.0] - 2026-12-26
 
 - Scan Antigravity transcripts (`~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`) in `/dream`, resolving project workspaces and filtering subagents via read-only `conversation_summaries.db`.
