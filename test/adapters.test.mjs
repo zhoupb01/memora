@@ -140,10 +140,13 @@ test("pi, DSH, and agy adapters produce identical startup memory prompts and aut
   assert.equal(dshCommand.handler({ agent: subagent, rawInput: "", signal: new AbortController().signal }).kind, "error");
   const okEmpty = dshCommand.handler({ agent, rawInput: "", attachments: [], signal: new AbortController().signal });
   const okFlags = dshCommand.handler({ agent, rawInput: "--dry-run --since 2026-11-20 --model test/m", attachments: [], signal: new AbortController().signal });
+  const okPrune = dshCommand.handler({ agent, rawInput: "--prune --dry-run", attachments: [], signal: new AbortController().signal });
   assert.deepEqual(okEmpty, { kind: "success" });
   assert.deepEqual(okFlags, { kind: "success" });
-  assert.equal(received.length, 2);
+  assert.deepEqual(okPrune, { kind: "success" });
+  assert.equal(received.length, 3);
   assert.match(received[1].content[0].text, /dream-cli\.js.*--dry-run --since '2026-11-20' --model 'test\/m'/);
+  assert.match(received[2].content[0].text, /dream-cli\.js.*--dry-run --prune/);
 
   const badArg = dshCommand.handler({ agent, rawInput: "unexpected", attachments: [], signal: new AbortController().signal });
   assert.equal(badArg.kind, "error");

@@ -300,3 +300,66 @@ test("dream --resume reuses byte-identical completed prefix chunks and runs rema
   assert.equal(readFileSync(join(resumedDigest, "report-000002.md"), "utf8"), "Chunk 2 ok\n");
   assert.equal(JSON.parse(readFileSync(f.cursor, "utf8"))[f.path].records, 155);
 });
+
+test("dream parses --prune flag and injects store counts and link warnings into chunk prompts", (t) => {
+  assert.deepEqual(parseDreamCommandInput("--prune --dry-run"), {
+    ok: true,
+    args: ["--dry-run", "--prune"],
+    options: { dryRun: true, prune: true },
+  });
+  assert.deepEqual(parseDreamCommandInput("--prune=1"), { ok: false, error: dreamCommandUsage });
+
+  const f = setup(t);
+  f.invoke(noCall);
+  put(join(f.root, "global", "archive", "old.md"), note("Old", "archived"));
+  put(join(f.root, "global", "live.md"), note("Live", "References [[old]]"));
+  appendFileSync(f.path, message("Keep pruning"));
+
+  const res = f.invoke(({ prompt }) => {
+    assert.match(prompt, /Active note counts: \{"global":1\}/);
+    assert.match(prompt, /Index and link warnings:/);
+    assert.match(prompt, /broken wikilink \[\[old\]\] \(target is in archive\/old\.md\)/);
+    put(join(f.root, "global", "live.md"), note("Live", "References [old](archive/old.md)"));
+    return "Fixed link";
+  });
+  assert.ok(res.out.includes("Chunks run: 1"), res.out);
+  assert.ok(res.out.includes("0 warnings"), res.out);
+});
+
+test("dream --prune sweeps active notes even with zero new transcripts and skips empty stores", (t) => {
+  const f = setup(t);
+  f.invoke(noCall);
+
+  // Empty store with --prune does not invoke the model
+  const emptyPrune = f.invoke(noCall, { prune: true });
+  assert.match(emptyPrune.out, /nothing new/);
+
+  // Seed notes across global and one project; leave empty project out of audit
+  put(join(f.root, "global", "stale.md"), note("Stale", "old habit"));
+  put(join(f.root, "projects", "alpha", "done.md"), note("Done", "finished work"));
+  put(join(f.root, "projects", "empty", "archive", "old.md"), note("Archived", "already moved"));
+
+  // --dry-run --prune prints store summary without calling runner or writing indexes
+  const dry = f.invoke(noCall, { dryRun: true, prune: true });
+  assert.match(dry.out, /Store: 2 active notes \(global 1, 1 active projects\)/);
+  assert.equal(existsSync(join(f.root, "projects", "alpha", "MEMORY.md")), false);
+
+  // Real --prune with 0 new transcripts runs prune pass and tracks moves
+  let pruneDigest;
+  const pruned = f.invoke(({ prompt, chunkFile }) => {
+    assert.equal(chunkFile, undefined);
+    assert.ok(!/^Chunk:/m.test(prompt));
+    assert.match(prompt, /Projects to audit: \["alpha"\]/);
+    assert.match(prompt, /Active note counts: \{"global":1,"alpha":1\}/);
+    put(join(f.root, "projects", "alpha", "archive", "done.md"), note("Done", "finished work"));
+    rmSync(join(f.root, "projects", "alpha", "done.md"));
+    return "Pruned 1 finished note";
+  }, { prune: true });
+
+  assert.ok(pruned.out.includes("Chunks run: 0"), pruned.out);
+  assert.ok(pruned.out.includes("Prune pass: 1"), pruned.out);
+  assert.ok(pruned.out.includes("Notes: 0 added, 0 changed, 1 moved, 0 deleted"), pruned.out);
+  pruneDigest = /^Digest: (.+)$/m.exec(pruned.out)?.[1];
+  assert.equal(readFileSync(join(pruneDigest, "report-prune.md"), "utf8"), "Pruned 1 finished note\n");
+  assert.equal(readFileSync(join(f.root, "projects", "alpha", "MEMORY.md"), "utf8"), "");
+});

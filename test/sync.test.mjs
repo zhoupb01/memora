@@ -173,3 +173,36 @@ for (const scope of ["global", "projects/alpha"]) {
     assert.throws(() => runSync(f.root), /EISDIR/);
   });
 }
+
+test("sync warns on broken wikilinks and internal .md links while ignoring code and external links", (t) => {
+  const f = createFixture(t);
+  const alpha = join(f.root, "projects", "alpha");
+  const beta = join(f.root, "projects", "beta");
+  put(join(alpha, "valid.md"), note("Valid", "target"));
+  put(join(alpha, "archive", "moved.md"), note("Moved", "archived target"));
+  put(join(beta, "ok.md"), note("Ok", "other project"));
+
+  put(join(alpha, "links.md"), `---
+name: Links
+description: tests link validation
+type: project
+---
+Valid [[valid]], [archived](archive/moved.md), [beta](../beta/ok.md).
+Ignored: \`[[code-span]]\` and \`[x](../beta/code.md)\` and [ext](https://example.com/a.md) and [outside](../../../repo/README.md).
+
+\`\`\`markdown
+[[fenced-missing]]
+[fenced](../beta/fenced.md)
+\`\`\`
+
+Broken: [[missing]], [[missing]], [[moved]], and [gone](../beta/missing.md).
+`);
+
+  const result = runSync(f.root);
+  assert.ok(result.out.includes("3 warnings"), result.out);
+  const errLines = result.err.trimEnd().split("\n");
+  assert.equal(errLines.length, 3, result.err);
+  assert.match(errLines[0], /broken wikilink \[\[missing\]\]$/);
+  assert.match(errLines[1], /broken wikilink \[\[moved\]\] \(target is in archive\/moved\.md\)/);
+  assert.match(errLines[2], /broken link \(\.\.\/beta\/missing\.md\)/);
+});

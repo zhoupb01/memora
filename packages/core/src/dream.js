@@ -4,7 +4,7 @@ import { basename, join, resolve } from "node:path";
 import { localDate, writeDigest } from "./digest.js";
 import { trackDreamChanges } from "./dream-changes.js";
 import { withDreamLock } from "./dream-lock.js";
-import { folderEntries } from "./index-file.js";
+import { folderEntries, noteFiles } from "./index-file.js";
 import { readResource, renderContract } from "./prompt.js";
 import { resolveMemoryRoot, userHome } from "./root.js";
 import { syncIndexes, writeAtomic } from "./sync.js";
@@ -12,8 +12,8 @@ import { collectTranscripts, dreamFollowupEnding } from "./transcripts.js";
 
 export const defaultDreamModel = "google-ai-ultra/gemini-4-carbon";
 export const dreamCommandDescription = "Dream — curate shared memory from pi, DeepSeek Harness, Claude Code, and Antigravity transcripts";
-export const dreamCommandUsage = "Usage: /dream [--dry-run] [--since YYYY-MM-DD] [--model <id>] [--resume <dir>]";
-export const dreamCliUsage = "Usage: dream [--since <YYYY-MM-DD>] [--dry-run] [--model <id>] [--resume <dir>] [--root <dir>]";
+export const dreamCommandUsage = "Usage: /dream [--dry-run] [--prune] [--since YYYY-MM-DD] [--model <id>] [--resume <dir>]";
+export const dreamCliUsage = "Usage: dream [--since <YYYY-MM-DD>] [--dry-run] [--prune] [--model <id>] [--resume <dir>] [--root <dir>]";
 
 export function parseSince(since) {
   if (since === undefined) return undefined;
@@ -25,7 +25,7 @@ export function parseSince(since) {
 }
 
 export function parseDreamArgs(args, { allowRoot = true, usage = dreamCliUsage } = {}) {
-  const options = { dryRun: false };
+  const options = { dryRun: false, prune: false };
   const allowedStrings = new Set(["since", "model", "resume", ...(allowRoot ? ["root"] : [])]);
 
   for (let i = 0; i < args.length; i++) {
@@ -37,9 +37,9 @@ export function parseDreamArgs(args, { allowRoot = true, usage = dreamCliUsage }
     const name = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
     const inline = eq === -1 ? undefined : arg.slice(eq + 1);
 
-    if (name === "dry-run") {
+    if (name === "dry-run" || name === "prune") {
       if (inline !== undefined) throw new Error(usage);
-      options.dryRun = true;
+      options[name === "dry-run" ? "dryRun" : "prune"] = true;
       continue;
     }
     if (!allowedStrings.has(name)) {
@@ -91,6 +91,7 @@ export function parseDreamCommandInput(rawInput = "") {
     const parsed = parseDreamArgs(tokens, { allowRoot: false, usage: dreamCommandUsage });
     const args = [];
     if (parsed.dryRun) args.push("--dry-run");
+    if (parsed.prune) args.push("--prune");
     if (parsed.since) args.push("--since", parsed.since);
     if (parsed.model) args.push("--model", parsed.model);
     if (parsed.resume) args.push("--resume", parsed.resume);
@@ -141,8 +142,45 @@ function saveCursor(path, cursor) {
   writeAtomic(path, `${JSON.stringify(cursor, null, 2)}\n`, 0o600);
 }
 
+function inspectStore(root, { sync = false } = {}) {
+  const warnings = [];
+  if (sync) {
+    let errBuf = "";
+    syncIndexes(root, {
+      stdout: { write() {} },
+      stderr: { write(chunk) { errBuf += chunk; } },
+    });
+    for (const line of errBuf.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (trimmed) warnings.push(trimmed);
+    }
+  }
+  const globalCount = noteFiles(join(root, "global")).length;
+  const projects = folderEntries(join(root, "projects"))
+    .filter((entry) => entry.isDirectory())
+    .map(({ name }) => name);
+  const projectCounts = Object.fromEntries(
+    projects.map((name) => [name, noteFiles(join(root, "projects", name)).length]),
+  );
+  const activeProjects = projects.filter((name) => projectCounts[name] > 0);
+  const activeCounts = {
+    global: globalCount,
+    ...Object.fromEntries(activeProjects.map((name) => [name, projectCounts[name]])),
+  };
+  const totalNotes = globalCount + activeProjects.reduce((sum, name) => sum + projectCounts[name], 0);
+  return { globalCount, projects, activeProjects, activeCounts, totalNotes, warnings };
+}
+
+function formatStoreHints(store) {
+  const lines = [`Active note counts: ${JSON.stringify(store.activeCounts)}`];
+  if (store.warnings.length) {
+    lines.push("Index and link warnings:", ...store.warnings.map((w) => `- ${w}`));
+  }
+  return lines.join("\n");
+}
+
 export function dream(
-  { root, since, dryRun = false, model = defaultDreamModel, resume },
+  { root, since, dryRun = false, prune = false, model = defaultDreamModel, resume },
   runner = runPi,
   home = userHome(),
   { stdout = process.stdout, stderr = process.stderr } = {},
@@ -164,11 +202,18 @@ export function dream(
     const count = digest.chunks.length;
     stdout.write(`Size: ${digest.characters} characters, ${count} ${count === 1 ? "chunk" : "chunks"}\n`);
     stdout.write(`Digest: ${digest.path}\n`);
-    if (dryRun) return;
+    if (dryRun) {
+      if (prune) {
+        const store = inspectStore(root, { sync: false });
+        stdout.write(`Store: ${store.totalNotes} active notes (global ${store.globalCount}, ${store.activeProjects.length} active projects)\n`);
+      }
+      return;
+    }
 
     let changes;
     try {
-      if (!count) {
+      const initialStore = inspectStore(root, { sync: false });
+      if (!count && !(prune && initialStore.totalNotes > 0)) {
         syncIndexes(root, { stdout, stderr });
         saveCursor(cursorPath, cursor);
         if (!previous && start === undefined) {
@@ -185,9 +230,11 @@ export function dream(
       const reports = [];
       let canReuse = resumeDir !== undefined;
       let reused = 0;
+      let chunksRun = 0;
+      let pruneRan = false;
 
       try {
-        syncIndexes(root, { quiet: true });
+        let store = inspectStore(root, { sync: true });
         for (const [i, chunk] of digest.chunks.entries()) {
           const chunkName = basename(chunk.file);
           const reportFile = chunkName.replace(/^chunk-/, "report-");
@@ -209,19 +256,38 @@ export function dream(
             }
             canReuse = false;
           }
-          const projects = folderEntries(join(root, "projects"))
-            .filter((entry) => entry.isDirectory())
-            .map(({ name }) => name);
-          const prompt = `${guide}\nMemory root: ${root}\nDate: ${today}\nProject folders: ${JSON.stringify(projects)}\n` +
-            `Projects in this chunk: ${JSON.stringify(chunk.projects)}\nChunk: ${chunk.file}\n\n${contract}`;
+          const prompt = `${guide}\nMemory root: ${root}\nDate: ${today}\nProject folders: ${JSON.stringify(store.projects)}\n` +
+            `Projects in this chunk: ${JSON.stringify(chunk.projects)}\nChunk: ${chunk.file}\n` +
+            `${formatStoreHints(store)}\n\n${contract}`;
           try {
             const report = runner({ root, model, prompt, chunkFile: chunk.file }).trim();
             if (!report) throw new Error("pi returned no report");
             writeFileSync(join(digest.path, reportFile), `${report}\n`, { mode: 0o600 });
             reports.push(report);
-            syncIndexes(root, { quiet: true });
+            chunksRun++;
+            store = inspectStore(root, { sync: true });
           } catch (error) {
             throw new Error(`Dream chunk ${i + 1}/${count} failed: ${error instanceof Error ? error.message : error}`);
+          }
+        }
+
+        if (prune) {
+          store = inspectStore(root, { sync: true });
+          if (store.totalNotes > 0) {
+            const prunePrompt = `${guide}\nMemory root: ${root}\nDate: ${today}\nProject folders: ${JSON.stringify(store.projects)}\n` +
+              `Projects to audit: ${JSON.stringify(store.activeProjects)}\n` +
+              `Mode: full store prune across global and all active project folders.\n` +
+              `${formatStoreHints(store)}\n\n${contract}`;
+            try {
+              const report = runner({ root, model, prompt: prunePrompt }).trim();
+              if (!report) throw new Error("pi returned no report");
+              writeFileSync(join(digest.path, "report-prune.md"), `${report}\n`, { mode: 0o600 });
+              reports.push(report);
+              pruneRan = true;
+              syncIndexes(root, { quiet: true });
+            } catch (error) {
+              throw new Error(`Dream prune pass failed: ${error instanceof Error ? error.message : error}`);
+            }
           }
         }
 
@@ -234,7 +300,10 @@ export function dream(
       if (reused > 0) {
         stdout.write(`Reused chunks: ${reused}\n`);
       }
-      stdout.write(`Chunks run: ${reports.length - reused}\n`);
+      stdout.write(`Chunks run: ${chunksRun}\n`);
+      if (pruneRan) {
+        stdout.write("Prune pass: 1\n");
+      }
       stdout.write(`Notes: ${counts.added} added, ${counts.changed} changed, ${counts.moved} moved, ${counts.deleted} deleted\n`);
       if (backupPath) {
         stdout.write(`Backups: ${backupPath}\n`);
@@ -256,6 +325,7 @@ export function runDreamCLI(argv = process.argv.slice(2), io = { stdout: process
         root,
         since: parsed.since,
         dryRun: parsed.dryRun,
+        prune: parsed.prune,
         model: parsed.model ?? defaultDreamModel,
         resume: parsed.resume,
       },
